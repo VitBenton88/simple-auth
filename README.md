@@ -8,7 +8,7 @@ A minimal Express-based authentication server using SQLite. For a compatible fro
 - Short-lived access tokens + long-lived refresh tokens via httpOnly cookie
 - Password hashing with scrypt (memory-hard, runs off the main thread) + random salt
 - SQLite persistence via `better-sqlite3` (separate DBs for users and logs)
-- Login rate limiting (10 attempts per 15 minutes per IP)
+- Rate limiting: 10 failed logins, 30 refreshes and 20 registrations per 15 minutes per IP, plus a 300-request ceiling across all routes
 
 ## Getting Started
 

@@ -1,12 +1,13 @@
-import { create } from '../services/logging.js';
 import { verify } from '../services/jwt.js';
 import { getAuthById } from '../services/users.js';
 
+// Rejections here are deliberately not written to the audit log: anyone
+// can trigger them anonymously, so logging each one would let a client
+// grow logs.db without limit.
 export function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization;
 
   if (!authHeader?.startsWith('Bearer ')) {
-    create('Unknown', 0, `Missing access token from IP ${req.ip}`);
     return res.status(401).json({ error: 'Unauthorized: No access token provided' });
   }
 
@@ -14,14 +15,12 @@ export function requireAuth(req, res, next) {
   const payload = verify(token);
 
   if (!payload || payload.type !== 'access') {
-    create('Unknown', 0, `Invalid or expired access token from IP ${req.ip}`);
     return res.status(401).json({ error: 'Unauthorized: Invalid or expired access token' });
   }
 
   const user = getAuthById(payload.sub);
 
   if (!user) {
-    create('Unknown', 0, `Access token for deleted user from IP ${req.ip}`);
     return res.status(401).json({ error: 'Unauthorized: User no longer exists' });
   }
 

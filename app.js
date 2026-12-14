@@ -2,6 +2,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import { closeDb } from './db.js';
 import authRoutes from './routes/auth.js';
 import logRoutes from './routes/logs.js';
@@ -78,7 +79,28 @@ if (process.env.TRUST_PROXY) {
   );
 }
 
+// A generous ceiling on every route. The tighter per-route limiters on
+// login/refresh/registration still apply on top; this one stops anything
+// else (e.g. hammering authenticated routes with junk tokens) from being
+// free.
+app.use(rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  message: { error: 'Too many requests. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+}));
+
 app.use(express.json({ limit: '10kb' }));
+
+// Express 5 leaves req.body undefined when no body was parsed (no body,
+// or a non-JSON Content-Type). Default it so handlers can destructure it
+// and answer with a 400 rather than throwing a TypeError (500).
+app.use((req, res, next) => {
+  req.body ??= {};
+  next();
+});
+
 app.use(cookieParser());
 
 app.use('/auth', authRoutes);

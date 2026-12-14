@@ -12,6 +12,9 @@ const router = express.Router();
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   limit: 10,
+  // Only failed attempts count, so users sharing an IP (an office NAT)
+  // aren't locked out by each other's successful logins.
+  skipSuccessfulRequests: true,
   message: { error: 'Too many login attempts. Please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,

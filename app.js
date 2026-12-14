@@ -6,6 +6,7 @@ import { closeDb } from './db.js';
 import authRoutes from './routes/auth.js';
 import logRoutes from './routes/logs.js';
 import usersRoutes from './routes/users.js';
+import { syncAdmins } from './services/users.js';
 
 // Fail fast at startup rather than on the first login/refresh request —
 // services/jwt.js also checks this lazily, but that alone would let a
@@ -14,6 +15,10 @@ import usersRoutes from './routes/users.js';
 if (!process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET environment variable must be set.');
 }
+
+// Admin status is stored per user and synced from ADMIN_EMAILS here, once,
+// rather than derived from each request's (user-editable) email.
+syncAdmins();
 
 export const app = express();
 

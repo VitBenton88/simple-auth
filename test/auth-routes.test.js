@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { app } from '../app.js';
-import { register, deleteById, getAll } from '../services/users.js';
+import { register, deleteById } from '../services/users.js';
+import { grantAdmin } from './helpers.js';
 
 function uniqueEmail(label) {
   return `${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
@@ -164,7 +165,7 @@ test('a deleted user\'s access token is no longer accepted', async () => {
 
   try {
     const email = uniqueEmail('deleted-user');
-    await register(email, 'a-strong-password');
+    const user = await register(email, 'a-strong-password');
 
     const loginRes = await fetch(`${base}/auth/login`, {
       method: 'POST',
@@ -178,7 +179,6 @@ test('a deleted user\'s access token is no longer accepted', async () => {
     });
     assert.equal(meBefore.status, 200);
 
-    const user = getAll().find((u) => u.email === email);
     deleteById(user.id);
 
     const meAfter = await fetch(`${base}/auth/me`, {
@@ -261,12 +261,12 @@ test('GET /auth/me returns email and created alongside id, with isAdmin false fo
 
 test('GET /auth/me reports isAdmin true for an ADMIN_EMAILS address', async () => {
   const { server, base } = await startServer();
-  const originalAdmins = process.env.ADMIN_EMAILS;
+  let revokeAdmin = () => {};
 
   try {
     const email = uniqueEmail('me-admin');
     await register(email, 'a-strong-password');
-    process.env.ADMIN_EMAILS = email;
+    revokeAdmin = grantAdmin(email);
 
     const loginRes = await fetch(`${base}/auth/login`, {
       method: 'POST',
@@ -282,11 +282,7 @@ test('GET /auth/me reports isAdmin true for an ADMIN_EMAILS address', async () =
 
     assert.equal(body.isAdmin, true);
   } finally {
-    if (originalAdmins === undefined) {
-      delete process.env.ADMIN_EMAILS;
-    } else {
-      process.env.ADMIN_EMAILS = originalAdmins;
-    }
+    revokeAdmin();
     server.close();
   }
 });

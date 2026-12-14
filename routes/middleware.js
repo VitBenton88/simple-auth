@@ -1,25 +1,6 @@
 import { create } from '../services/logging.js';
 import { verify } from '../services/jwt.js';
-import { getById } from '../services/users.js';
-
-// Cached rather than recomputed on every request, but keyed off the raw
-// env var so it still picks up a change — ADMIN_EMAILS is mutated at
-// runtime by this repo's own tests (and could be in a real deployment
-// that reconfigures env without a restart), so a one-time cache computed
-// at module load would go stale.
-let cachedAdminEmailsRaw;
-let cachedAdmins;
-
-function isAdminEmail(email) {
-  const raw = process.env.ADMIN_EMAILS || '';
-
-  if (raw !== cachedAdminEmailsRaw) {
-    cachedAdminEmailsRaw = raw;
-    cachedAdmins = raw.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
-  }
-
-  return cachedAdmins.includes(email.toLowerCase());
-}
+import { getAuthById } from '../services/users.js';
 
 export function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization;
@@ -37,14 +18,14 @@ export function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Unauthorized: Invalid or expired access token' });
   }
 
-  const user = getById(payload.sub);
+  const user = getAuthById(payload.sub);
 
   if (!user) {
     create('Unknown', 0, `Access token for deleted user from IP ${req.ip}`);
     return res.status(401).json({ error: 'Unauthorized: User no longer exists' });
   }
 
-  req.user = { id: user.id, email: user.email, isAdmin: isAdminEmail(user.email), created: user.created };
+  req.user = { id: user.id, email: user.email, isAdmin: user.is_admin === 1, created: user.created };
   next();
 }
 

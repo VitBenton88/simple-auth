@@ -2,7 +2,10 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { create as createLog } from '../services/logging.js';
 import { isOwner, requireAdmin, requireAuth } from './middleware.js';
-import { deleteById, getAll, getById, register, updateEmailById, count } from '../services/users.js';
+import {
+  count, deleteById, getAll, getById, isAdminEmail, register, updateEmailById,
+} from '../services/users.js';
+import { login } from '../services/auth.js';
 import { ConflictError, NotFoundError } from '../services/errors.js';
 import { isValidEmail, isValidId, isValidPassword } from '../validation.js';
 import { parsePagination } from './pagination.js';
@@ -69,6 +72,14 @@ export async function registerHandler(req, res) {
     return res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
   }
 
+  // Registration is unauthenticated, so nobody registering here is an
+  // admin: a listed address can't be claimed through the API. Operators
+  // register the account first, then add it to ADMIN_EMAILS.
+  if (isAdminEmail(email)) {
+    createLog(email, 0, 'Registration refused: address is reserved for an admin');
+    return res.status(403).json({ error: 'That email address is reserved.' });
+  }
+
   try {
     const user = await register(email, password);
     createLog(email, 1, 'Registration successful');
@@ -84,9 +95,9 @@ export async function registerHandler(req, res) {
   }
 }
 
-export function updateUserHandler(req, res) {
+export async function updateUserHandler(req, res) {
   const { id } = req.params;
-  const { email } = req.body;
+  const { email, currentPassword } = req.body;
 
   if (!isValidId(id)) {
     return res.status(400).json({ error: 'Invalid user id.' });
@@ -104,10 +115,32 @@ export function updateUserHandler(req, res) {
     return res.status(400).json({ error: 'Invalid email format.' });
   }
 
+  // Only an existing admin may move an account onto a listed admin
+  // address; otherwise a user could claim it and be promoted at the next
+  // startup sync.
+  if (isAdminEmail(email) && !req.user.isAdmin) {
+    createLog(req.user.email, 0, `Refused email change to a reserved address for user ID: ${id}`);
+    return res.status(403).json({ error: 'That email address is reserved.' });
+  }
+
+  // Changing your own email re-authenticates you, so a stolen access token
+  // alone can't take over the account. Admins editing someone else don't
+  // know (and don't need) that user's password.
+  if (isOwner(req, id)) {
+    if (typeof currentPassword !== 'string') {
+      return res.status(400).json({ error: 'Current password is required.' });
+    }
+
+    if (!(await login(req.user.email, currentPassword))) {
+      createLog(req.user.email, 0, `Email change refused: wrong password for user ID: ${id}`);
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+  }
+
   try {
     const updatedUser = updateEmailById(id, email);
     createLog(req.user.email, 1, `Updated for user ID: ${id}`);
-    res.status(200).json({ message: `User updated successfully.`, user: updatedUser });
+    return res.json({ message: 'User updated successfully.', user: updatedUser });
   } catch (err) {
     createLog(req.user.email, 0, `Failed to update for user ID: ${id}`);
 
@@ -119,7 +152,7 @@ export function updateUserHandler(req, res) {
       return res.status(409).json({ error: err.message });
     }
 
-    res.status(500).json({ error: 'Update failed.' });
+    return res.status(500).json({ error: 'Update failed.' });
   }
 }
 
@@ -150,7 +183,12 @@ export function deleteUserHandler(req, res) {
 }
 
 router.get('/', requireAuth, requireAdmin, listUsersHandler);
+router.post('/', registerLimiter, registerHandler);
 router.get('/:id', requireAuth, getUserHandler);
+router.patch('/:id', requireAuth, updateUserHandler);
+router.delete('/:id', requireAuth, deleteUserHandler);
+
+// Deprecated verb-in-path aliases, kept so existing clients keep working.
 router.post('/create', registerLimiter, registerHandler);
 router.put('/update/:id', requireAuth, updateUserHandler);
 router.delete('/delete/:id', requireAuth, deleteUserHandler);

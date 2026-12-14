@@ -4,6 +4,7 @@ import { register, getAll as getAllUsers, count as countUsers } from '../service
 import { create as createLogEntry, getAll as getAllLogs, count as countLogs } from '../services/logging.js';
 import { parsePagination } from '../routes/pagination.js';
 import { app } from '../app.js';
+import { grantAdmin } from './helpers.js';
 
 function uniqueEmail(label) {
   return `${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
@@ -19,8 +20,7 @@ async function loginAsAdmin(base) {
   const email = uniqueEmail('page-admin');
   await register(email, 'a-strong-password');
 
-  const originalAdmins = process.env.ADMIN_EMAILS;
-  process.env.ADMIN_EMAILS = email;
+  const restoreAdmins = grantAdmin(email);
 
   const res = await fetch(`${base}/auth/login`, {
     method: 'POST',
@@ -29,7 +29,7 @@ async function loginAsAdmin(base) {
   });
   const { accessToken } = await res.json();
 
-  return { accessToken, restoreAdmins: () => { process.env.ADMIN_EMAILS = originalAdmins; } };
+  return { accessToken, restoreAdmins };
 }
 
 test('parsePagination defaults to limit 50, offset 0 when unspecified', () => {

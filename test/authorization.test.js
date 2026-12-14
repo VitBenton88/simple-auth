@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { app } from '../app.js';
-import { register, getAll } from '../services/users.js';
+import { register, getById } from '../services/users.js';
+import { grantAdmin } from './helpers.js';
 
 function uniqueEmail(label) {
   return `${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
@@ -66,25 +67,24 @@ test('a non-admin user cannot fetch another user by id', async () => {
 
 test('an admin (per ADMIN_EMAILS) can list all users and view any user', async () => {
   const { server, base } = await startServer();
-  const originalAdmins = process.env.ADMIN_EMAILS;
+  let revokeAdmin = () => {};
 
   try {
     const adminEmail = uniqueEmail('admin');
     await register(adminEmail, 'a-strong-password');
-    process.env.ADMIN_EMAILS = adminEmail;
+    revokeAdmin = grantAdmin(adminEmail);
     const adminToken = await loginAs(base, adminEmail, 'a-strong-password');
 
     const listRes = await fetch(`${base}/users`, { headers: { Authorization: `Bearer ${adminToken}` } });
     assert.equal(listRes.status, 200);
 
     const otherEmail = uniqueEmail('other');
-    await register(otherEmail, 'a-strong-password');
-    const other = getAll().find((u) => u.email === otherEmail);
+    const other = await register(otherEmail, 'a-strong-password');
 
     const getRes = await fetch(`${base}/users/${other.id}`, { headers: { Authorization: `Bearer ${adminToken}` } });
     assert.equal(getRes.status, 200);
   } finally {
-    process.env.ADMIN_EMAILS = originalAdmins;
+    revokeAdmin();
     server.close();
   }
 });
@@ -94,8 +94,7 @@ test('a non-admin user cannot update or delete another user', async () => {
 
   try {
     const victimEmail = uniqueEmail('victim-mod');
-    await register(victimEmail, 'a-strong-password');
-    const victim = getAll().find((u) => u.email === victimEmail);
+    const victim = await register(victimEmail, 'a-strong-password');
 
     const attackerEmail = uniqueEmail('attacker-mod');
     await register(attackerEmail, 'a-strong-password');
@@ -120,17 +119,16 @@ test('a non-admin user cannot update or delete another user', async () => {
 
 test("an admin (per ADMIN_EMAILS) can update and delete another user's account", async () => {
   const { server, base } = await startServer();
-  const originalAdmins = process.env.ADMIN_EMAILS;
+  let revokeAdmin = () => {};
 
   try {
     const adminEmail = uniqueEmail('admin-mod');
     await register(adminEmail, 'a-strong-password');
-    process.env.ADMIN_EMAILS = adminEmail;
+    revokeAdmin = grantAdmin(adminEmail);
     const adminToken = await loginAs(base, adminEmail, 'a-strong-password');
 
     const otherEmail = uniqueEmail('other-mod');
-    await register(otherEmail, 'a-strong-password');
-    const other = getAll().find((u) => u.email === otherEmail);
+    const other = await register(otherEmail, 'a-strong-password');
 
     const newEmail = uniqueEmail('admin-updated');
     const updateRes = await fetch(`${base}/users/update/${other.id}`, {
@@ -146,9 +144,9 @@ test("an admin (per ADMIN_EMAILS) can update and delete another user's account",
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     assert.equal(deleteRes.status, 204);
-    assert.equal(getAll().find((u) => u.id === other.id), undefined);
+    assert.equal(getById(other.id), undefined);
   } finally {
-    process.env.ADMIN_EMAILS = originalAdmins;
+    revokeAdmin();
     server.close();
   }
 });

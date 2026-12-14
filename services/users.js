@@ -15,7 +15,14 @@ const stmtGetAll = usersDb.prepare('SELECT id, email, created FROM users ORDER B
 const stmtCount = usersDb.prepare('SELECT COUNT(*) AS count FROM users');
 const stmtGetById = usersDb.prepare('SELECT id, email, created FROM users WHERE id = ?');
 const stmtInsert = usersDb.prepare('INSERT INTO users (email, hash, salt) VALUES (?, ?, ?) RETURNING id, email, created');
-const stmtUpdateEmail = usersDb.prepare('UPDATE users SET email = ? WHERE id = ? RETURNING id, email, created');
+const stmtGetAuthById = usersDb.prepare('SELECT id, email, created, is_admin, token_version FROM users WHERE id = ?');
+// Changing the email bumps token_version, retiring every refresh token
+// issued under the old address.
+const stmtUpdateEmail = usersDb.prepare(
+  'UPDATE users SET email = ?, token_version = token_version + 1 WHERE id = ? RETURNING id, email, created'
+);
+const stmtClearAdmins = usersDb.prepare('UPDATE users SET is_admin = 0');
+const stmtSetAdmin = usersDb.prepare('UPDATE users SET is_admin = 1 WHERE email = ?');
 const stmtDelete = usersDb.prepare('DELETE FROM users WHERE id = ?');
 const stmtGetTokenVersion = usersDb.prepare('SELECT token_version FROM users WHERE id = ?');
 const stmtBumpTokenVersion = usersDb.prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ? RETURNING token_version');
@@ -31,6 +38,36 @@ export function count() {
 export function getById(id) {
   return stmtGetById.get(id);
 }
+
+// Like getById(), but includes the fields authentication needs. Not for
+// returning to clients.
+export function getAuthById(id) {
+  return stmtGetAuthById.get(id);
+}
+
+// ADMIN_EMAILS, lowercased. Read fresh on each call (it's a short list).
+export function getAdminEmails() {
+  return (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isAdminEmail(email) {
+  return getAdminEmails().includes(email.toLowerCase());
+}
+
+// Makes the is_admin column match ADMIN_EMAILS: listed accounts that
+// already exist are promoted, everyone else is demoted. Run at startup.
+// Accounts registered (or renamed) into a listed address afterwards are
+// not promoted until the next sync, and the routes refuse to let
+// non-admins claim a listed address at all.
+export const syncAdmins = usersDb.transaction(() => {
+  stmtClearAdmins.run();
+  for (const email of getAdminEmails()) {
+    stmtSetAdmin.run(email);
+  }
+});
 
 export async function register(email, password) {
   const normalizedEmail = email.toLowerCase();

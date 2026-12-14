@@ -102,11 +102,12 @@ test('updating a user logs the actor by email, not by numeric id', async () => {
     const meRes = await fetch(`${base}/auth/me`, { headers: { Authorization: `Bearer ${accessToken}` } });
     const { id } = await meRes.json();
 
-    await fetch(`${base}/users/update/${id}`, {
+    const updateRes = await fetch(`${base}/users/update/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify({ email: uniqueEmail('log-actor-new') }),
+      body: JSON.stringify({ email: uniqueEmail('log-actor-new'), currentPassword: 'a-strong-password' }),
     });
+    assert.equal(updateRes.status, 200);
 
     const updateLog = getAllLogs().find((l) => l.message === `Updated for user ID: ${id}`);
     assert.equal(updateLog.email, email);

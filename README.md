@@ -29,7 +29,7 @@ npm install
 | Variable | Description | Default |
 |---|---|---|
 | `JWT_SECRET` | Secret used to sign JWTs. **Required** — the server refuses to sign/verify tokens without it (no insecure fallback). | *(none — required)* |
-| `ADMIN_EMAILS` | Comma-separated list of emails allowed to list all users and read the audit logs. | *(none — no admins)* |
+| `ADMIN_EMAILS` | Comma-separated list of emails whose **existing** accounts are made admins (can list all users, read the audit logs, and edit/delete any account). Applied once at startup — see [Admins](#admins). | *(none — no admins)* |
 | `CORS_ORIGIN` | Comma-separated list of origins allowed to make credentialed cross-origin requests (e.g. `http://localhost:5173,https://staging.example.com`). A single origin also works. If unset, cross-origin browser requests are blocked. | *(none — disabled)* |
 | `COOKIE_SECURE` | Set to `false` to allow the refresh-token cookie over plain HTTP (local development only). Secure by default. | *(none — secure)* |
 | `TRUST_PROXY` | Tells Express how many reverse-proxy hops (e.g. `1`) sit in front of it, or any other value its [`trust proxy` setting](https://expressjs.com/en/guide/behind-proxies.html) accepts. **Required if this service runs behind a proxy/load balancer** — without it, rate-limited routes (`/auth/login`, `/auth/refresh`, `/users/create`) will error on every request that carries an `X-Forwarded-For` header. | *(none — assumes no proxy)* |
@@ -39,6 +39,18 @@ Set `JWT_SECRET` to a long random string in production.
 **Deploying behind a proxy/load balancer?** Set `TRUST_PROXY` (see table above). This is easy to miss because the server starts up fine without it — the failure only shows up once real traffic arrives (any request carrying an `X-Forwarded-For` header, which is nearly all of them behind nginx/ALB/Cloudflare/etc.), at which point `/auth/login`, `/auth/refresh`, and `/users/create` will all return a generic `500` with no indication `TRUST_PROXY` is the cause. If you're deploying behind any reverse proxy or load balancer, set it before going live, not after debugging a broken login flow.
 
 **Running the paired `login-ui` dev server locally over plain HTTP?** Set `COOKIE_SECURE=false`. The refresh-token cookie is secure by default (see table above), and browsers silently drop `Secure` cookies set over `http://` — refresh will look like it "just doesn't work," with no error in the response.
+
+### Admins
+
+Admin status is stored on each user row and synced from `ADMIN_EMAILS` **once, at startup**: accounts whose email is listed become admins, every other account is demoted. It is never derived from a request's email on the fly, because users can change their own email.
+
+To make someone an admin:
+
+1. Register the account normally.
+2. Add its email to `ADMIN_EMAILS`.
+3. Restart the server.
+
+While an address is listed in `ADMIN_EMAILS`, nobody can register it through the API, and only an existing admin can change an account's email to it. That stops anyone from claiming an unregistered admin address and being promoted at the next restart. This is why the account has to exist before you list it.
 
 ### Running
 
@@ -83,7 +95,7 @@ Response: `{ "accessToken": "..." }`
 **GET /auth/me**
 Response: `{ "id": 1, "email": "user@example.com", "isAdmin": false, "created": "2024-01-15T10:22:05Z" }`
 
-`isAdmin` reflects whether the authenticated user's email is currently listed in `ADMIN_EMAILS`. It is computed on every request, so it updates immediately if `ADMIN_EMAILS` changes without a restart.
+`isAdmin` reflects the account's stored admin flag, which is synced from `ADMIN_EMAILS` at startup (see [Admins](#admins)).
 
 **Refresh token rotation:** every successful `/auth/refresh` call issues a brand new refresh token (re-setting the cookie) and immediately invalidates the one that was just used. This shrinks the window a stolen refresh token stays useful for, but has two consequences worth knowing before integrating:
 - A client must persist the **new** `Set-Cookie` from every refresh response — reusing an old refresh token (e.g. from a stale in-memory copy) will fail with `401`.

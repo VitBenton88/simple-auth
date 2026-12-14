@@ -117,3 +117,26 @@ test('GET /logs respects a ?limit= query param and returns a paginated envelope'
     server.close();
   }
 });
+
+test('GET /users with an offset past the end returns empty data but the true total', async () => {
+  const { server, base } = await startServer();
+  const { accessToken, restoreAdmins } = await loginAsAdmin(base);
+
+  try {
+    const total = countUsers();
+    const res = await fetch(`${base}/users?offset=${total + 10}`, { headers: { Authorization: `Bearer ${accessToken}` } });
+    const body = await res.json();
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(body.data, []);
+    assert.equal(body.total, total);
+    assert.equal(body.offset, total + 10);
+  } finally {
+    restoreAdmins();
+    server.close();
+  }
+});
+
+test('parsePagination treats limit=0 as unspecified', () => {
+  assert.deepEqual(parsePagination({ limit: '0' }), { limit: 50, offset: 0 });
+});

@@ -168,3 +168,64 @@ test('a non-admin user cannot list or read logs', async () => {
     server.close();
   }
 });
+
+test('a user can view their own record', async () => {
+  const { server, base } = await startServer();
+
+  try {
+    const email = uniqueEmail('self-view');
+    const user = await register(email, 'a-strong-password');
+    const token = await loginAs(base, email, 'a-strong-password');
+
+    const res = await fetch(`${base}/users/${user.id}`, { headers: { Authorization: `Bearer ${token}` } });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(Object.keys(await res.json()).sort(), ['created', 'email', 'id']);
+  } finally {
+    server.close();
+  }
+});
+
+test('non-numeric ids are rejected with 400 on every /users/:id and /logs/:id route', async () => {
+  const { server, base } = await startServer();
+  const adminEmail = uniqueEmail('bad-id-admin');
+  await register(adminEmail, 'a-strong-password');
+  const revokeAdmin = grantAdmin(adminEmail);
+
+  try {
+    const token = await loginAs(base, adminEmail, 'a-strong-password');
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+    for (const [method, path] of [['GET', '/users/abc'], ['PATCH', '/users/abc'], ['DELETE', '/users/abc'], ['GET', '/logs/abc']]) {
+      const res = await fetch(`${base}${path}`, { method, headers, body: method === 'PATCH' ? '{}' : undefined });
+      assert.equal(res.status, 400, `${method} ${path}`);
+    }
+  } finally {
+    revokeAdmin();
+    server.close();
+  }
+});
+
+test('an admin gets 404 for users and logs that do not exist, and can read a log entry', async () => {
+  const { server, base } = await startServer();
+  const adminEmail = uniqueEmail('admin-404');
+  await register(adminEmail, 'a-strong-password');
+  const revokeAdmin = grantAdmin(adminEmail);
+
+  try {
+    const token = await loginAs(base, adminEmail, 'a-strong-password');
+    const headers = { Authorization: `Bearer ${token}` };
+
+    assert.equal((await fetch(`${base}/users/999999`, { headers })).status, 404);
+    assert.equal((await fetch(`${base}/logs/999999`, { headers })).status, 404);
+
+    // Logging in wrote at least one audit entry; read the newest back by id.
+    const { data: [newest] } = await (await fetch(`${base}/logs?limit=1`, { headers })).json();
+    const res = await fetch(`${base}/logs/${newest.id}`, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), newest);
+  } finally {
+    revokeAdmin();
+    server.close();
+  }
+});

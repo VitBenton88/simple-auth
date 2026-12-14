@@ -83,7 +83,7 @@ export async function registerHandler(req, res) {
   try {
     const user = await register(email, password);
     createLog(email, 1, 'Registration successful');
-    res.status(201).json({ message: `User "${email}" registered successfully.`, user });
+    return res.status(201).location(`/users/${user.id}`).json({ message: `User "${email}" registered successfully.`, user });
   } catch (err) {
     createLog(email, 0, `Registration failed: ${err.message}`);
 
@@ -189,8 +189,17 @@ router.patch('/:id', requireAuth, updateUserHandler);
 router.delete('/:id', requireAuth, deleteUserHandler);
 
 // Deprecated verb-in-path aliases, kept so existing clients keep working.
-router.post('/create', registerLimiter, registerHandler);
-router.put('/update/:id', requireAuth, updateUserHandler);
-router.delete('/delete/:id', requireAuth, deleteUserHandler);
+// They flag themselves with a Deprecation header (RFC 9745), whose value
+// is the date they were deprecated (2026-12-14) as @<unix seconds>.
+const DEPRECATED_SINCE = '@1797206400';
+
+function deprecated(req, res, next) {
+  res.set('Deprecation', DEPRECATED_SINCE);
+  next();
+}
+
+router.post('/create', deprecated, registerLimiter, registerHandler);
+router.put('/update/:id', deprecated, requireAuth, updateUserHandler);
+router.delete('/delete/:id', deprecated, requireAuth, deleteUserHandler);
 
 export default router;

@@ -60,22 +60,23 @@ if (process.env.CORS_ORIGIN) {
   console.warn('CORS_ORIGIN is not set; cross-origin browser requests will be blocked.');
 }
 
-// express-rate-limit reads req.ip, which Express only derives from
-// X-Forwarded-For when it's told to trust the proxy that set that header.
-// Left unset (Express's default), any X-Forwarded-For header — which any
-// reverse proxy/load balancer adds — makes express-rate-limit throw on
-// every request. TRUST_PROXY takes anything Express's "trust proxy" setting
-// accepts: a hop count ("1"), a keyword ("loopback"), or a specific
-// IP/CIDR/comma-separated list. See https://expressjs.com/en/guide/behind-proxies.html
+// express-rate-limit keys on req.ip, which Express only derives from
+// X-Forwarded-For when told to trust the proxy that set that header.
+// Left unset (Express's default) behind a reverse proxy, every client
+// appears to come from the proxy's IP, so all users share one rate-limit
+// bucket (express-rate-limit just logs ERR_ERL_UNEXPECTED_X_FORWARDED_FOR).
+// TRUST_PROXY takes anything Express's "trust proxy" setting accepts: a
+// hop count ("1"), a keyword ("loopback"), or a specific IP/CIDR/comma-
+// separated list. See https://expressjs.com/en/guide/behind-proxies.html
 if (process.env.TRUST_PROXY) {
   const trustProxy = process.env.TRUST_PROXY;
   app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
 } else {
   console.warn(
     'TRUST_PROXY is not set; if this service runs behind a reverse proxy or load balancer, ' +
-      'requests will fail with ERR_ERL_UNEXPECTED_X_FORWARDED_FOR. Set TRUST_PROXY to the ' +
-      'number of proxy hops in front of this service (e.g. "1"), or another value Express\'s ' +
-      '"trust proxy" setting accepts, once deployed behind one.'
+      'every client will appear to come from the proxy and share one rate-limit bucket. Set ' +
+      'TRUST_PROXY to the number of proxy hops in front of this service (e.g. "1"), or another ' +
+      'value Express\'s "trust proxy" setting accepts, once deployed behind one.'
   );
 }
 

@@ -4,8 +4,10 @@ import { login } from '../services/auth.js';
 import { create as createLog } from '../services/logging.js';
 import { REFRESH_TOKEN_TTL_SEC, createTokenPair, verify } from '../services/jwt.js';
 import { requireAuth } from './middleware.js';
-import { isValidEmail } from '../validation.js';
-import { bumpTokenVersion, getById, getTokenVersion } from '../services/users.js';
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, isValidEmail, isValidPassword } from '../validation.js';
+import {
+  bumpTokenVersion, getById, getTokenVersion, updatePasswordById,
+} from '../services/users.js';
 
 const router = express.Router();
 
@@ -24,6 +26,14 @@ const refreshLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   limit: 30,
   message: { error: 'Too many refresh attempts. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const passwordChangeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 10,
+  message: { error: 'Too many password change attempts. Please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -143,6 +153,34 @@ export function refreshHandler(req, res) {
   return res.json({ accessToken });
 }
 
+// Changing the password bumps token_version, which signs the user out
+// everywhere, this session included: the client should log in again with
+// the new password.
+export async function changePasswordHandler(req, res) {
+  const { currentPassword, newPassword } = req.body;
+
+  if (typeof currentPassword !== 'string') {
+    return res.status(400).json({ error: 'Current password is required.' });
+  }
+
+  if (!isValidPassword(newPassword)) {
+    return res.status(400).json({
+      error: `New password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
+    });
+  }
+
+  if (!(await login(req.user.email, currentPassword))) {
+    createLog(req.user.email, 0, 'Password change refused: wrong current password');
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+
+  await updatePasswordById(req.user.id, newPassword);
+  createLog(req.user.email, 1, 'Password changed; all sessions revoked');
+
+  clearRefreshCookie(res);
+  return res.status(204).end();
+}
+
 export function meHandler(req, res) {
   const { id, email, isAdmin, created } = req.user;
   res.json({ id, email, isAdmin, created });
@@ -151,6 +189,7 @@ export function meHandler(req, res) {
 router.post('/login', loginLimiter, loginHandler);
 router.post('/logout', logoutHandler);
 router.post('/refresh', refreshLimiter, refreshHandler);
+router.post('/password', requireAuth, passwordChangeLimiter, changePasswordHandler);
 router.get('/me', requireAuth, meHandler);
 
 export default router;

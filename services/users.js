@@ -21,6 +21,10 @@ const stmtGetAuthById = usersDb.prepare('SELECT id, email, created, is_admin, to
 const stmtUpdateEmail = usersDb.prepare(
   'UPDATE users SET email = ?, token_version = token_version + 1 WHERE id = ? RETURNING id, email, created'
 );
+// A new password retires every token issued under the old one.
+const stmtUpdatePassword = usersDb.prepare(
+  'UPDATE users SET hash = ?, salt = ?, token_version = token_version + 1 WHERE id = ?'
+);
 const stmtClearAdmins = usersDb.prepare('UPDATE users SET is_admin = 0');
 const stmtSetAdmin = usersDb.prepare('UPDATE users SET is_admin = 1 WHERE email = ?');
 const stmtDelete = usersDb.prepare('DELETE FROM users WHERE id = ?');
@@ -128,6 +132,15 @@ export function deleteById(id) {
 
     console.error('Deletion failed:', e.message);
     throw new Error('User deletion failed.', { cause: e });
+  }
+}
+
+export async function updatePasswordById(id, newPassword) {
+  const { salt, hash } = await hashPassword(newPassword);
+  const info = stmtUpdatePassword.run(hash, salt, id);
+
+  if (info.changes === 0) {
+    throw new NotFoundError(`No user found with id "${id}".`);
   }
 }
 

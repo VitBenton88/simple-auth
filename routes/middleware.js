@@ -4,14 +4,16 @@ import { getAuthById } from '../services/users.js';
 // Rejections here are deliberately not written to the audit log: anyone
 // can trigger them anonymously, so logging each one would let a client
 // grow logs.db without limit.
+const BEARER_PREFIX = 'Bearer ';
+
 export function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization;
 
-  if (!authHeader?.startsWith('Bearer ')) {
+  if (!authHeader?.startsWith(BEARER_PREFIX)) {
     return res.status(401).json({ error: 'Unauthorized: No access token provided' });
   }
 
-  const token = authHeader.slice(7);
+  const token = authHeader.slice(BEARER_PREFIX.length);
   const payload = verify(token);
 
   if (!payload || payload.type !== 'access') {
@@ -46,4 +48,9 @@ export function requireAdmin(req, res, next) {
 // isValidId) so it's safe to coerce directly rather than parseInt-ing.
 export function isOwner(req, id) {
   return req.user.id === Number(id);
+}
+
+// The access rule for /users/:id routes: your own account, or any as admin.
+export function canAccessUser(req, id) {
+  return isOwner(req, id) || req.user.isAdmin;
 }

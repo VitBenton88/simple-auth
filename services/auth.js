@@ -1,7 +1,5 @@
-import dbs from '../db.js';
 import { hashPassword, safeEqual } from './helpers.js';
-
-const { usersDb } = dbs;
+import { getAuthRecordByEmail } from './users.js';
 
 // login()/register() (services/users.js) assume email/password have already
 // been shape-validated (see validation.js) and normalized by the caller —
@@ -16,8 +14,7 @@ const { usersDb } = dbs;
 const DUMMY_SALT = 'dummy-salt-for-timing-parity';
 
 export async function login(email, password) {
-  const stmt = usersDb.prepare('SELECT * FROM users WHERE email = ?');
-  const user = stmt.get(email.toLowerCase());
+  const user = getAuthRecordByEmail(email);
 
   if (!user) {
     await hashPassword(password, DUMMY_SALT);

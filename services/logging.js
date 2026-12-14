@@ -8,11 +8,21 @@ const { logsDb } = dbs;
 // this — see getAll()/getById() below — since callers need to be able to
 // tell "no logs" apart from "the logs DB is broken".
 
+// Values for create()'s `success` argument.
+export const LOG_SUCCESS = 1;
+export const LOG_FAILURE = 0;
+
 const stmtCreate = logsDb.prepare('INSERT INTO logs (email, success, message) VALUES (?, ?, ?)');
 const stmtGetAll = logsDb.prepare('SELECT * FROM logs ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?');
 const stmtCount = logsDb.prepare('SELECT COUNT(*) AS count FROM logs');
 const stmtGetById = logsDb.prepare('SELECT * FROM logs WHERE id = ?');
 
+/**
+ * Appends an audit-log entry. Never throws (see above).
+ * @param {string|number} email  The actor: an email, or a user id if unknown.
+ * @param {0|1} success          LOG_SUCCESS or LOG_FAILURE.
+ * @param {string} message
+ */
 export function create(email, success, message) {
   try {
     stmtCreate.run(email, success, message);

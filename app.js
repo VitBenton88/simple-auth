@@ -2,12 +2,12 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
 import { closeDb } from './db.js';
 import authRoutes from './routes/auth.js';
 import logRoutes from './routes/logs.js';
 import usersRoutes from './routes/users.js';
 import { syncAdmins } from './services/users.js';
+import { createLimiter } from './routes/limiter.js';
 
 // Fail fast at startup rather than on the first login/refresh request —
 // services/jwt.js also checks this lazily, but that alone would let a
@@ -51,7 +51,7 @@ if (process.env.CORS_ORIGIN) {
   app.use(
     cors({
       origin(requestOrigin, callback) {
-        callback(null, getAllowedOrigins().includes(requestOrigin) ? true : false);
+        callback(null, getAllowedOrigins().includes(requestOrigin));
       },
       credentials: true,
     })
@@ -84,13 +84,7 @@ if (process.env.TRUST_PROXY) {
 // login/refresh/registration still apply on top; this one stops anything
 // else (e.g. hammering authenticated routes with junk tokens) from being
 // free.
-app.use(rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 300,
-  message: { error: 'Too many requests. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-}));
+app.use(createLimiter({ limit: 300, message: 'Too many requests. Please try again later.' }));
 
 app.use(express.json({ limit: '10kb' }));
 

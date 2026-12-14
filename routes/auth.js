@@ -1,41 +1,34 @@
 import express from 'express';
-import rateLimit from 'express-rate-limit';
 import { login } from '../services/auth.js';
-import { create as createLog } from '../services/logging.js';
+import { LOG_FAILURE, LOG_SUCCESS, create as createLog } from '../services/logging.js';
 import { REFRESH_TOKEN_TTL_SEC, createTokenPair, verify } from '../services/jwt.js';
 import { requireAuth } from './middleware.js';
-import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, isValidEmail, isValidPassword } from '../validation.js';
+import { createLimiter } from './limiter.js';
+import {
+  MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, isValidEmail, isValidPassword, normalizeEmail,
+} from '../validation.js';
 import {
   bumpTokenVersion, getById, getTokenVersion, updatePasswordById,
 } from '../services/users.js';
 
 const router = express.Router();
 
-const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
+const loginLimiter = createLimiter({
   limit: 10,
+  message: 'Too many login attempts. Please try again later.',
   // Only failed attempts count, so users sharing an IP (an office NAT)
   // aren't locked out by each other's successful logins.
   skipSuccessfulRequests: true,
-  message: { error: 'Too many login attempts. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
 });
 
-const refreshLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
+const refreshLimiter = createLimiter({
   limit: 30,
-  message: { error: 'Too many refresh attempts. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
+  message: 'Too many refresh attempts. Please try again later.',
 });
 
-const passwordChangeLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
+const passwordChangeLimiter = createLimiter({
   limit: 10,
-  message: { error: 'Too many password change attempts. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
+  message: 'Too many password change attempts. Please try again later.',
 });
 
 const REFRESH_COOKIE = 'refreshToken';
@@ -68,10 +61,7 @@ function clearRefreshCookie(res) {
 
 export async function loginHandler(req, res) {
   const { password } = req.body;
-  // Normalized once here so it matches the casing services/auth.js stores
-  // and looks up — otherwise audit-log entries and the DB record for the
-  // same login attempt could show different casing for the same email.
-  const email = typeof req.body.email === 'string' ? req.body.email.toLowerCase() : req.body.email;
+  const email = normalizeEmail(req.body.email);
 
   if (!isValidEmail(email)) {
     return res.status(400).json({ error: 'Invalid email format.' });
@@ -84,7 +74,7 @@ export async function loginHandler(req, res) {
   const user = await login(email, password);
 
   if (!user) {
-    createLog(email, 0, 'Invalid credentials');
+    createLog(email, LOG_FAILURE, 'Invalid credentials');
     return res.status(401).json({ error: 'Invalid credentials' });
   }
 
@@ -92,8 +82,8 @@ export async function loginHandler(req, res) {
 
   setRefreshCookie(res, refreshToken);
 
-  createLog(email, 1, 'Login successful');
-  res.json({ accessToken });
+  createLog(email, LOG_SUCCESS, 'Login successful');
+  return res.json({ accessToken });
 }
 
 export function logoutHandler(req, res) {
@@ -105,7 +95,7 @@ export function logoutHandler(req, res) {
   if (payload?.type === 'refresh' && payload.ver === getTokenVersion(payload.sub)) {
     bumpTokenVersion(payload.sub);
     const user = getById(payload.sub);
-    createLog(user?.email ?? payload.sub, 1, 'User logged out');
+    createLog(user?.email ?? payload.sub, LOG_SUCCESS, 'User logged out');
   }
 
   clearRefreshCookie(res);
@@ -133,7 +123,7 @@ export function refreshHandler(req, res) {
     if (typeof payload.ver === 'number' && payload.ver < currentVersion) {
       bumpTokenVersion(payload.sub);
       const user = getById(payload.sub);
-      createLog(user?.email ?? payload.sub, 0, 'Refresh token reuse detected; all sessions revoked');
+      createLog(user?.email ?? payload.sub, LOG_FAILURE, 'Refresh token reuse detected; all sessions revoked');
     }
 
     return res.status(401).json({ error: 'Refresh token has been revoked' });
@@ -170,12 +160,12 @@ export async function changePasswordHandler(req, res) {
   }
 
   if (!(await login(req.user.email, currentPassword))) {
-    createLog(req.user.email, 0, 'Password change refused: wrong current password');
+    createLog(req.user.email, LOG_FAILURE, 'Password change refused: wrong current password');
     return res.status(401).json({ error: 'Current password is incorrect.' });
   }
 
   await updatePasswordById(req.user.id, newPassword);
-  createLog(req.user.email, 1, 'Password changed; all sessions revoked');
+  createLog(req.user.email, LOG_SUCCESS, 'Password changed; all sessions revoked');
 
   clearRefreshCookie(res);
   return res.status(204).end();
@@ -183,7 +173,7 @@ export async function changePasswordHandler(req, res) {
 
 export function meHandler(req, res) {
   const { id, email, isAdmin, created } = req.user;
-  res.json({ id, email, isAdmin, created });
+  return res.json({ id, email, isAdmin, created });
 }
 
 router.post('/login', loginLimiter, loginHandler);

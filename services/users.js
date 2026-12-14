@@ -15,6 +15,9 @@ const stmtGetAll = usersDb.prepare('SELECT id, email, created FROM users ORDER B
 const stmtCount = usersDb.prepare('SELECT COUNT(*) AS count FROM users');
 const stmtGetById = usersDb.prepare('SELECT id, email, created FROM users WHERE id = ?');
 const stmtInsert = usersDb.prepare('INSERT INTO users (email, hash, salt) VALUES (?, ?, ?) RETURNING id, email, created');
+const stmtGetAuthByEmail = usersDb.prepare(
+  'SELECT id, email, hash, salt, token_version FROM users WHERE email = ?'
+);
 const stmtGetAuthById = usersDb.prepare('SELECT id, email, created, is_admin, token_version FROM users WHERE id = ?');
 // Changing the email bumps token_version, retiring every refresh token
 // issued under the old address.
@@ -47,6 +50,11 @@ export function getById(id) {
 // returning to clients.
 export function getAuthById(id) {
   return stmtGetAuthById.get(id);
+}
+
+// Includes the password hash and salt: for services/auth.js login() only.
+export function getAuthRecordByEmail(email) {
+  return stmtGetAuthByEmail.get(email.toLowerCase());
 }
 
 // ADMIN_EMAILS, lowercased. Read fresh on each call (it's a short list).
@@ -95,19 +103,11 @@ export async function register(email, password) {
 }
 
 export function updateEmailById(id, newEmail) {
-  const normalizedEmail = newEmail.toLowerCase();
+  let updatedUser;
 
   try {
-    const updatedUser = stmtUpdateEmail.get(normalizedEmail, id);
-
-    if (!updatedUser) {
-      throw new NotFoundError(`No user found with id "${id}".`);
-    }
-
-    return updatedUser;
+    updatedUser = stmtUpdateEmail.get(newEmail.toLowerCase(), id);
   } catch (e) {
-    if (e instanceof NotFoundError) throw e;
-
     console.error('Email update failed:', e.message);
 
     if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') {
@@ -116,23 +116,29 @@ export function updateEmailById(id, newEmail) {
 
     throw new Error('Email update failed.', { cause: e });
   }
+
+  if (!updatedUser) {
+    throw new NotFoundError(`No user found with id "${id}".`);
+  }
+
+  return updatedUser;
 }
 
 export function deleteById(id) {
+  let info;
+
   try {
-    const info = stmtDelete.run(id);
-
-    if (info.changes === 0) {
-      throw new NotFoundError(`No user found with id "${id}".`);
-    }
-
-    console.log(`User with id "${id}" deleted.`);
+    info = stmtDelete.run(id);
   } catch (e) {
-    if (e instanceof NotFoundError) throw e;
-
     console.error('Deletion failed:', e.message);
     throw new Error('User deletion failed.', { cause: e });
   }
+
+  if (info.changes === 0) {
+    throw new NotFoundError(`No user found with id "${id}".`);
+  }
+
+  console.log(`User with id "${id}" deleted.`);
 }
 
 export async function updatePasswordById(id, newPassword) {

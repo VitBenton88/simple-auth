@@ -48,6 +48,13 @@ if (!userColumns.includes('token_version')) {
   usersDb.prepare('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0').run();
 }
 
+// Admin status is stored per row (synced from ADMIN_EMAILS at startup by
+// services/users.js syncAdmins()) rather than derived from the user's
+// current email on each request, since users can change their own email.
+if (!userColumns.includes('is_admin')) {
+  usersDb.prepare('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1))').run();
+}
+
 // Normalize any pre-existing 'YYYY-MM-DD HH:MM:SS' timestamps to ISO 8601
 // 'YYYY-MM-DDTHH:MM:SSZ' so clients can parse them with new Date() cross-browser.
 usersDb.prepare(`

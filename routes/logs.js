@@ -1,5 +1,7 @@
 import express from 'express';
-import { create as createLog, getById, getAll, count } from '../services/logging.js';
+import {
+  LOG_FAILURE, count, create as createLog, getAll, getById,
+} from '../services/logging.js';
 import { requireAdmin, requireAuth } from './middleware.js';
 import { parsePagination } from './pagination.js';
 import { isValidId } from '../validation.js';
@@ -13,7 +15,7 @@ export function listLogsHandler(req, res) {
     const total = count();
     return res.json({ data, total, limit, offset });
   } catch (err) {
-    createLog(req.user.email, 0, `Failed to fetch logs: ${err.message}`);
+    createLog(req.user.email, LOG_FAILURE, `Failed to fetch logs: ${err.message}`);
     return res.status(500).json({ error: 'Failed to fetch logs.' });
   }
 }
@@ -34,7 +36,7 @@ export function getLogHandler(req, res) {
 
     return res.json(log);
   } catch (err) {
-    createLog(req.user.email, 0, `Failed to fetch log: ${err.message}`);
+    createLog(req.user.email, LOG_FAILURE, `Failed to fetch log: ${err.message}`);
     return res.status(500).json({ error: 'Failed to fetch log.' });
   }
 }

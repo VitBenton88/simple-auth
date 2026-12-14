@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { app } from '../app.js';
-import { register, getAll } from '../services/users.js';
+import { register, getById } from '../services/users.js';
+import { grantAdmin } from './helpers.js';
 
 function uniqueEmail(label) {
   return `${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
@@ -66,25 +67,24 @@ test('a non-admin user cannot fetch another user by id', async () => {
 
 test('an admin (per ADMIN_EMAILS) can list all users and view any user', async () => {
   const { server, base } = await startServer();
-  const originalAdmins = process.env.ADMIN_EMAILS;
+  let revokeAdmin = () => {};
 
   try {
     const adminEmail = uniqueEmail('admin');
     await register(adminEmail, 'a-strong-password');
-    process.env.ADMIN_EMAILS = adminEmail;
+    revokeAdmin = grantAdmin(adminEmail);
     const adminToken = await loginAs(base, adminEmail, 'a-strong-password');
 
     const listRes = await fetch(`${base}/users`, { headers: { Authorization: `Bearer ${adminToken}` } });
     assert.equal(listRes.status, 200);
 
     const otherEmail = uniqueEmail('other');
-    await register(otherEmail, 'a-strong-password');
-    const other = getAll().find((u) => u.email === otherEmail);
+    const other = await register(otherEmail, 'a-strong-password');
 
     const getRes = await fetch(`${base}/users/${other.id}`, { headers: { Authorization: `Bearer ${adminToken}` } });
     assert.equal(getRes.status, 200);
   } finally {
-    process.env.ADMIN_EMAILS = originalAdmins;
+    revokeAdmin();
     server.close();
   }
 });
@@ -94,8 +94,7 @@ test('a non-admin user cannot update or delete another user', async () => {
 
   try {
     const victimEmail = uniqueEmail('victim-mod');
-    await register(victimEmail, 'a-strong-password');
-    const victim = getAll().find((u) => u.email === victimEmail);
+    const victim = await register(victimEmail, 'a-strong-password');
 
     const attackerEmail = uniqueEmail('attacker-mod');
     await register(attackerEmail, 'a-strong-password');
@@ -120,17 +119,16 @@ test('a non-admin user cannot update or delete another user', async () => {
 
 test("an admin (per ADMIN_EMAILS) can update and delete another user's account", async () => {
   const { server, base } = await startServer();
-  const originalAdmins = process.env.ADMIN_EMAILS;
+  let revokeAdmin = () => {};
 
   try {
     const adminEmail = uniqueEmail('admin-mod');
     await register(adminEmail, 'a-strong-password');
-    process.env.ADMIN_EMAILS = adminEmail;
+    revokeAdmin = grantAdmin(adminEmail);
     const adminToken = await loginAs(base, adminEmail, 'a-strong-password');
 
     const otherEmail = uniqueEmail('other-mod');
-    await register(otherEmail, 'a-strong-password');
-    const other = getAll().find((u) => u.email === otherEmail);
+    const other = await register(otherEmail, 'a-strong-password');
 
     const newEmail = uniqueEmail('admin-updated');
     const updateRes = await fetch(`${base}/users/update/${other.id}`, {
@@ -146,9 +144,9 @@ test("an admin (per ADMIN_EMAILS) can update and delete another user's account",
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     assert.equal(deleteRes.status, 204);
-    assert.equal(getAll().find((u) => u.id === other.id), undefined);
+    assert.equal(getById(other.id), undefined);
   } finally {
-    process.env.ADMIN_EMAILS = originalAdmins;
+    revokeAdmin();
     server.close();
   }
 });
@@ -167,6 +165,67 @@ test('a non-admin user cannot list or read logs', async () => {
     const getRes = await fetch(`${base}/logs/1`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(getRes.status, 403);
   } finally {
+    server.close();
+  }
+});
+
+test('a user can view their own record', async () => {
+  const { server, base } = await startServer();
+
+  try {
+    const email = uniqueEmail('self-view');
+    const user = await register(email, 'a-strong-password');
+    const token = await loginAs(base, email, 'a-strong-password');
+
+    const res = await fetch(`${base}/users/${user.id}`, { headers: { Authorization: `Bearer ${token}` } });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(Object.keys(await res.json()).sort(), ['created', 'email', 'id']);
+  } finally {
+    server.close();
+  }
+});
+
+test('non-numeric ids are rejected with 400 on every /users/:id and /logs/:id route', async () => {
+  const { server, base } = await startServer();
+  const adminEmail = uniqueEmail('bad-id-admin');
+  await register(adminEmail, 'a-strong-password');
+  const revokeAdmin = grantAdmin(adminEmail);
+
+  try {
+    const token = await loginAs(base, adminEmail, 'a-strong-password');
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+    for (const [method, path] of [['GET', '/users/abc'], ['PATCH', '/users/abc'], ['DELETE', '/users/abc'], ['GET', '/logs/abc']]) {
+      const res = await fetch(`${base}${path}`, { method, headers, body: method === 'PATCH' ? '{}' : undefined });
+      assert.equal(res.status, 400, `${method} ${path}`);
+    }
+  } finally {
+    revokeAdmin();
+    server.close();
+  }
+});
+
+test('an admin gets 404 for users and logs that do not exist, and can read a log entry', async () => {
+  const { server, base } = await startServer();
+  const adminEmail = uniqueEmail('admin-404');
+  await register(adminEmail, 'a-strong-password');
+  const revokeAdmin = grantAdmin(adminEmail);
+
+  try {
+    const token = await loginAs(base, adminEmail, 'a-strong-password');
+    const headers = { Authorization: `Bearer ${token}` };
+
+    assert.equal((await fetch(`${base}/users/999999`, { headers })).status, 404);
+    assert.equal((await fetch(`${base}/logs/999999`, { headers })).status, 404);
+
+    // Logging in wrote at least one audit entry; read the newest back by id.
+    const { data: [newest] } = await (await fetch(`${base}/logs?limit=1`, { headers })).json();
+    const res = await fetch(`${base}/logs/${newest.id}`, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), newest);
+  } finally {
+    revokeAdmin();
     server.close();
   }
 });

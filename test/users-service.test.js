@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { register, updateEmailById, deleteById, getAll } from '../services/users.js';
+import { register, updateEmailById, deleteById, getById } from '../services/users.js';
 import { ConflictError, NotFoundError } from '../services/errors.js';
 
 function uniqueEmail(label) {
@@ -22,9 +22,7 @@ test('updateEmailById throws ConflictError when the new email is already taken',
   const emailA = uniqueEmail('a-conflict');
   const emailB = uniqueEmail('b-conflict');
   await register(emailA, 'a-strong-password');
-  await register(emailB, 'a-strong-password');
-
-  const userB = getAll().find((u) => u.email === emailB);
+  const userB = await register(emailB, 'a-strong-password');
 
   assert.throws(() => updateEmailById(userB.id, emailA), ConflictError);
 });
@@ -37,12 +35,10 @@ test('updating an existing email to a value that is a duplicate does not touch t
   const emailA = uniqueEmail('unchanged-a');
   const emailB = uniqueEmail('unchanged-b');
   await register(emailA, 'a-strong-password');
-  await register(emailB, 'a-strong-password');
-
-  const userB = getAll().find((u) => u.email === emailB);
+  const userB = await register(emailB, 'a-strong-password');
 
   assert.throws(() => updateEmailById(userB.id, emailA), ConflictError);
 
-  const stillUserB = getAll().find((u) => u.id === userB.id);
+  const stillUserB = getById(userB.id);
   assert.equal(stillUserB.email, emailB);
 });

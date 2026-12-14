@@ -4,6 +4,7 @@ import { register, getAll as getAllUsers, count as countUsers } from '../service
 import { create as createLogEntry, getAll as getAllLogs, count as countLogs } from '../services/logging.js';
 import { parsePagination } from '../routes/pagination.js';
 import { app } from '../app.js';
+import { grantAdmin } from './helpers.js';
 
 function uniqueEmail(label) {
   return `${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
@@ -19,8 +20,7 @@ async function loginAsAdmin(base) {
   const email = uniqueEmail('page-admin');
   await register(email, 'a-strong-password');
 
-  const originalAdmins = process.env.ADMIN_EMAILS;
-  process.env.ADMIN_EMAILS = email;
+  const restoreAdmins = grantAdmin(email);
 
   const res = await fetch(`${base}/auth/login`, {
     method: 'POST',
@@ -29,7 +29,7 @@ async function loginAsAdmin(base) {
   });
   const { accessToken } = await res.json();
 
-  return { accessToken, restoreAdmins: () => { process.env.ADMIN_EMAILS = originalAdmins; } };
+  return { accessToken, restoreAdmins };
 }
 
 test('parsePagination defaults to limit 50, offset 0 when unspecified', () => {
@@ -116,4 +116,27 @@ test('GET /logs respects a ?limit= query param and returns a paginated envelope'
     restoreAdmins();
     server.close();
   }
+});
+
+test('GET /users with an offset past the end returns empty data but the true total', async () => {
+  const { server, base } = await startServer();
+  const { accessToken, restoreAdmins } = await loginAsAdmin(base);
+
+  try {
+    const total = countUsers();
+    const res = await fetch(`${base}/users?offset=${total + 10}`, { headers: { Authorization: `Bearer ${accessToken}` } });
+    const body = await res.json();
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(body.data, []);
+    assert.equal(body.total, total);
+    assert.equal(body.offset, total + 10);
+  } finally {
+    restoreAdmins();
+    server.close();
+  }
+});
+
+test('parsePagination treats limit=0 as unspecified', () => {
+  assert.deepEqual(parsePagination({ limit: '0' }), { limit: 50, offset: 0 });
 });

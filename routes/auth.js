@@ -1,29 +1,37 @@
 import express from 'express';
-import rateLimit from 'express-rate-limit';
 import { login } from '../services/auth.js';
-import { create as createLog } from '../services/logging.js';
-import { createTokenPair, verify } from '../services/jwt.js';
+import { LOG_FAILURE, LOG_SUCCESS, create as createLog } from '../services/logging.js';
+import { REFRESH_TOKEN_TTL_SEC, createTokenPair, verify } from '../services/jwt.js';
 import { requireAuth } from './middleware.js';
-import { isValidEmail } from '../validation.js';
-import { bumpTokenVersion, getById, getTokenVersion } from '../services/users.js';
+import { createLimiter } from './limiter.js';
+import {
+  MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, isValidEmail, isValidPassword, normalizeEmail,
+} from '../validation.js';
+import {
+  bumpTokenVersion, getById, getTokenVersion, updatePasswordById,
+} from '../services/users.js';
 
 const router = express.Router();
 
-const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
+const loginLimiter = createLimiter({
   limit: 10,
-  message: { error: 'Too many login attempts. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
+  message: 'Too many login attempts. Please try again later.',
+  // Only failed attempts count, so users sharing an IP (an office NAT)
+  // aren't locked out by each other's successful logins.
+  skipSuccessfulRequests: true,
 });
 
-const refreshLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
+const refreshLimiter = createLimiter({
   limit: 30,
-  message: { error: 'Too many refresh attempts. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
+  message: 'Too many refresh attempts. Please try again later.',
 });
+
+const passwordChangeLimiter = createLimiter({
+  limit: 10,
+  message: 'Too many password change attempts. Please try again later.',
+});
+
+const REFRESH_COOKIE = 'refreshToken';
 
 function refreshCookieOptions() {
   return {
@@ -33,15 +41,27 @@ function refreshCookieOptions() {
     // deployment). Opt out explicitly for local HTTP development.
     secure: process.env.COOKIE_SECURE !== 'false',
     sameSite: 'strict',
+    // Only the /auth routes read it, so don't send it anywhere else.
+    path: '/auth',
   };
+}
+
+function setRefreshCookie(res, refreshToken) {
+  res.cookie(REFRESH_COOKIE, refreshToken, {
+    ...refreshCookieOptions(),
+    maxAge: REFRESH_TOKEN_TTL_SEC * 1000,
+  });
+}
+
+function clearRefreshCookie(res) {
+  res.clearCookie(REFRESH_COOKIE, refreshCookieOptions());
+  // Versions before the cookie was scoped to /auth set it on path "/".
+  res.clearCookie(REFRESH_COOKIE, { ...refreshCookieOptions(), path: '/' });
 }
 
 export async function loginHandler(req, res) {
   const { password } = req.body;
-  // Normalized once here so it matches the casing services/auth.js stores
-  // and looks up — otherwise audit-log entries and the DB record for the
-  // same login attempt could show different casing for the same email.
-  const email = typeof req.body.email === 'string' ? req.body.email.toLowerCase() : req.body.email;
+  const email = normalizeEmail(req.body.email);
 
   if (!isValidEmail(email)) {
     return res.status(400).json({ error: 'Invalid email format.' });
@@ -54,38 +74,36 @@ export async function loginHandler(req, res) {
   const user = await login(email, password);
 
   if (!user) {
-    createLog(email, 0, 'Invalid credentials');
+    createLog(email, LOG_FAILURE, 'Invalid credentials');
     return res.status(401).json({ error: 'Invalid credentials' });
   }
 
   const { accessToken, refreshToken } = createTokenPair(user.id, user.token_version);
 
-  res.cookie('refreshToken', refreshToken, {
-    ...refreshCookieOptions(),
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-  });
+  setRefreshCookie(res, refreshToken);
 
-  createLog(email, 1, 'Login successful');
-  res.json({ accessToken });
+  createLog(email, LOG_SUCCESS, 'Login successful');
+  return res.json({ accessToken });
 }
 
 export function logoutHandler(req, res) {
-  const token = req.cookies?.refreshToken;
-  const payload = token ? verify(token) : null;
+  const payload = verify(req.cookies?.[REFRESH_COOKIE]);
 
-  if (payload?.type === 'refresh') {
+  // Only the current refresh token can end the session: a stale one (e.g.
+  // a stolen, already-rotated token) must not be a way to force-logout
+  // the user everywhere.
+  if (payload?.type === 'refresh' && payload.ver === getTokenVersion(payload.sub)) {
     bumpTokenVersion(payload.sub);
     const user = getById(payload.sub);
-    createLog(user?.email ?? payload.sub, 1, 'User logged out');
+    createLog(user?.email ?? payload.sub, LOG_SUCCESS, 'User logged out');
   }
 
-  res.clearCookie('refreshToken', refreshCookieOptions());
-  res.json({ message: 'Logged out successfully.' });
+  clearRefreshCookie(res);
+  return res.json({ message: 'Logged out successfully.' });
 }
 
 export function refreshHandler(req, res) {
-  const token = req.cookies?.refreshToken;
-  const payload = verify(token);
+  const payload = verify(req.cookies?.[REFRESH_COOKIE]);
 
   if (!payload || payload.type !== 'refresh') {
     return res.status(401).json({ error: 'Invalid or expired refresh token' });
@@ -93,35 +111,75 @@ export function refreshHandler(req, res) {
 
   const currentVersion = getTokenVersion(payload.sub);
 
-  if (currentVersion === null || payload.ver !== currentVersion) {
+  if (currentVersion === null) {
+    return res.status(401).json({ error: 'Refresh token has been revoked' });
+  }
+
+  if (payload.ver !== currentVersion) {
+    // A genuine, unexpired token from an older version is being replayed.
+    // Each refresh token is single-use, so either it was stolen or the
+    // client raced two refreshes. Assume theft: revoke every token the
+    // user holds, so whoever got the newer one loses it too.
+    if (typeof payload.ver === 'number' && payload.ver < currentVersion) {
+      bumpTokenVersion(payload.sub);
+      const user = getById(payload.sub);
+      createLog(user?.email ?? payload.sub, LOG_FAILURE, 'Refresh token reuse detected; all sessions revoked');
+    }
+
     return res.status(401).json({ error: 'Refresh token has been revoked' });
   }
 
   // Rotate on every use: bumping the version immediately retires the
-  // refresh token that was just spent, shrinking the window a stolen
-  // token stays useful in. Since token_version is per-user rather than
-  // per-session, this also retires any other refresh token issued to
-  // this user (e.g. another device) — a deliberate lean tradeoff over
-  // tracking sessions individually.
+  // refresh token that was just spent (and the access token issued with
+  // it), shrinking the window a stolen token stays useful in. Since
+  // token_version is per-user rather than per-session, this also retires
+  // any other token issued to this user (e.g. another device) — a
+  // deliberate lean tradeoff over tracking sessions individually.
   const newVersion = bumpTokenVersion(payload.sub);
   const { accessToken, refreshToken } = createTokenPair(payload.sub, newVersion);
 
-  res.cookie('refreshToken', refreshToken, {
-    ...refreshCookieOptions(),
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-  });
+  setRefreshCookie(res, refreshToken);
 
-  res.json({ accessToken });
+  return res.json({ accessToken });
+}
+
+// Changing the password bumps token_version, which signs the user out
+// everywhere, this session included: the client should log in again with
+// the new password.
+export async function changePasswordHandler(req, res) {
+  const { currentPassword, newPassword } = req.body;
+
+  if (typeof currentPassword !== 'string') {
+    return res.status(400).json({ error: 'Current password is required.' });
+  }
+
+  if (!isValidPassword(newPassword)) {
+    return res.status(400).json({
+      error: `New password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
+    });
+  }
+
+  if (!(await login(req.user.email, currentPassword))) {
+    createLog(req.user.email, LOG_FAILURE, 'Password change refused: wrong current password');
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+
+  await updatePasswordById(req.user.id, newPassword);
+  createLog(req.user.email, LOG_SUCCESS, 'Password changed; all sessions revoked');
+
+  clearRefreshCookie(res);
+  return res.status(204).end();
 }
 
 export function meHandler(req, res) {
   const { id, email, isAdmin, created } = req.user;
-  res.json({ id, email, isAdmin, created });
+  return res.json({ id, email, isAdmin, created });
 }
 
 router.post('/login', loginLimiter, loginHandler);
 router.post('/logout', logoutHandler);
 router.post('/refresh', refreshLimiter, refreshHandler);
+router.post('/password', requireAuth, passwordChangeLimiter, changePasswordHandler);
 router.get('/me', requireAuth, meHandler);
 
 export default router;

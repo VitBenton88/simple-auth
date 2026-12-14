@@ -28,13 +28,13 @@ npm install
 
 | Variable | Description | Default |
 |---|---|---|
-| `JWT_SECRET` | Secret used to sign JWTs. **Required** — the server refuses to sign/verify tokens without it (no insecure fallback). | *(none — required)* |
+| `JWT_SECRET` | Secret used to sign JWTs. **Required**, and must be at least 32 characters: the server refuses to start without it, or with a shorter one. | *(none — required)* |
 | `ADMIN_EMAILS` | Comma-separated list of emails whose **existing** accounts are made admins (can list all users, read the audit logs, and edit/delete any account). Applied once at startup — see [Admins](#admins). | *(none — no admins)* |
 | `CORS_ORIGIN` | Comma-separated list of origins allowed to make credentialed cross-origin requests (e.g. `http://localhost:5173,https://staging.example.com`). A single origin also works. If unset, cross-origin browser requests are blocked. | *(none — disabled)* |
 | `COOKIE_SECURE` | Set to `false` to allow the refresh-token cookie over plain HTTP (local development only). Secure by default. | *(none — secure)* |
 | `TRUST_PROXY` | Tells Express how many reverse-proxy hops (e.g. `1`) sit in front of it, or any other value its [`trust proxy` setting](https://expressjs.com/en/guide/behind-proxies.html) accepts. **Required if this service runs behind a proxy/load balancer** — without it, rate-limited routes (`/auth/login`, `/auth/refresh`, `/users/create`) will error on every request that carries an `X-Forwarded-For` header. | *(none — assumes no proxy)* |
 
-Set `JWT_SECRET` to a long random string in production.
+Set `JWT_SECRET` to a long random string in production (e.g. `openssl rand -base64 48`).
 
 **Deploying behind a proxy/load balancer?** Set `TRUST_PROXY` (see table above). This is easy to miss because the server starts up fine without it — the failure only shows up once real traffic arrives (any request carrying an `X-Forwarded-For` header, which is nearly all of them behind nginx/ALB/Cloudflare/etc.), at which point `/auth/login`, `/auth/refresh`, and `/users/create` will all return a generic `500` with no indication `TRUST_PROXY` is the cause. If you're deploying behind any reverse proxy or load balancer, set it before going live, not after debugging a broken login flow.
 
@@ -55,7 +55,7 @@ While an address is listed in `ADMIN_EMAILS`, nobody can register it through the
 ### Running
 
 ```bash
-JWT_SECRET=your-secret node app.js
+JWT_SECRET="$(openssl rand -base64 48)" node app.js
 ```
 
 Server starts on `http://localhost:3000`.
@@ -82,7 +82,7 @@ The `services/*.js` modules (`login`, `register`, `updateEmailById`, etc.) are p
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
 | `POST` | `/auth/login` | No | Login, returns access token (rate limited) |
-| `POST` | `/auth/logout` | No | Revokes and clears the refresh token cookie |
+| `POST` | `/auth/logout` | No | Clears the refresh token cookie and, if it is the current one, revokes every session for that user |
 | `POST` | `/auth/refresh` | Cookie | Issues a new access token and rotates the refresh token (rate limited) |
 | `GET` | `/auth/me` | Yes | Returns the authenticated user's profile |
 
@@ -97,9 +97,13 @@ Response: `{ "id": 1, "email": "user@example.com", "isAdmin": false, "created": 
 
 `isAdmin` reflects the account's stored admin flag, which is synced from `ADMIN_EMAILS` at startup (see [Admins](#admins)).
 
-**Refresh token rotation:** every successful `/auth/refresh` call issues a brand new refresh token (re-setting the cookie) and immediately invalidates the one that was just used. This shrinks the window a stolen refresh token stays useful for, but has two consequences worth knowing before integrating:
-- A client must persist the **new** `Set-Cookie` from every refresh response — reusing an old refresh token (e.g. from a stale in-memory copy) will fail with `401`.
-- Revocation is per-user, not per-session: refreshing on one device/tab invalidates the refresh token on every *other* device/tab that same user is logged into. If two clients race to refresh around the same time, one will get a legitimate-looking `401 { "error": "Refresh token has been revoked" }`. A frontend integrating with this API should serialize/queue refresh calls (e.g. a single-flight mutex) rather than firing one per concurrent request.
+**Token versions and revocation:** every user has a token version, and both the access token and the refresh token carry the version they were issued under. Logout, every refresh, and an email or password change bump the version. That immediately retires every token issued before it, access tokens included.
+
+**Refresh token rotation:** every successful `/auth/refresh` call issues a brand-new token pair (re-setting the cookie). The refresh token and access token that were just replaced stop working at once. This shrinks the window a stolen token stays useful for, but has consequences worth knowing before integrating:
+- A client must persist the **new** `Set-Cookie` and the new `accessToken` from every refresh response.
+- **Reuse detection:** presenting a refresh token that has already been rotated is treated as theft. It fails with `401` *and* revokes every token the user holds, which logs them out everywhere. A client that keeps a stale copy of the refresh token, or fires two refreshes at once, will log its own user out.
+- Revocation is per-user, not per-session: refreshing on one device/tab invalidates the tokens on every *other* device/tab that same user is logged into. Logout, likewise, ends every session. A frontend integrating with this API should serialize/queue refresh calls (e.g. a single-flight mutex) rather than firing one per concurrent request.
+- The refresh cookie is `HttpOnly`, `SameSite=Strict`, and scoped to `Path=/auth`.
 
 ---
 

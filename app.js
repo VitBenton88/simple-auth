@@ -12,8 +12,15 @@ import { syncAdmins } from './services/users.js';
 // services/jwt.js also checks this lazily, but that alone would let a
 // misconfigured deployment pass health checks and only break once traffic
 // arrives.
+const MIN_JWT_SECRET_LENGTH = 32;
+
 if (!process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET environment variable must be set.');
+}
+
+// HS256 tokens can be brute-forced offline against a short secret.
+if (process.env.JWT_SECRET.length < MIN_JWT_SECRET_LENGTH) {
+  throw new Error(`JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters long.`);
 }
 
 // Admin status is stored per user and synced from ADMIN_EMAILS here, once,

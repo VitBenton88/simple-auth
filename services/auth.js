@@ -1,6 +1,5 @@
 import dbs from '../db.js';
-import { hashPassword } from './helpers.js';
-import { timingSafeEqual } from 'node:crypto';
+import { hashPassword, safeEqual } from './helpers.js';
 
 const { usersDb } = dbs;
 
@@ -15,15 +14,6 @@ const { usersDb } = dbs;
 // "wrong password" path, so response timing can't be used to enumerate
 // registered emails.
 const DUMMY_SALT = 'dummy-salt-for-timing-parity';
-
-function safeEqual(a, b) {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-
-  if (bufA.length !== bufB.length) return false;
-
-  return timingSafeEqual(bufA, bufB);
-}
 
 export async function login(email, password) {
   const stmt = usersDb.prepare('SELECT * FROM users WHERE email = ?');

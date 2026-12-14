@@ -2,7 +2,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { login } from '../services/auth.js';
 import { create as createLog } from '../services/logging.js';
-import { createTokenPair, verify } from '../services/jwt.js';
+import { REFRESH_TOKEN_TTL_SEC, createTokenPair, verify } from '../services/jwt.js';
 import { requireAuth } from './middleware.js';
 import { isValidEmail } from '../validation.js';
 import { bumpTokenVersion, getById, getTokenVersion } from '../services/users.js';
@@ -25,6 +25,8 @@ const refreshLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const REFRESH_COOKIE = 'refreshToken';
+
 function refreshCookieOptions() {
   return {
     httpOnly: true,
@@ -33,7 +35,22 @@ function refreshCookieOptions() {
     // deployment). Opt out explicitly for local HTTP development.
     secure: process.env.COOKIE_SECURE !== 'false',
     sameSite: 'strict',
+    // Only the /auth routes read it, so don't send it anywhere else.
+    path: '/auth',
   };
+}
+
+function setRefreshCookie(res, refreshToken) {
+  res.cookie(REFRESH_COOKIE, refreshToken, {
+    ...refreshCookieOptions(),
+    maxAge: REFRESH_TOKEN_TTL_SEC * 1000,
+  });
+}
+
+function clearRefreshCookie(res) {
+  res.clearCookie(REFRESH_COOKIE, refreshCookieOptions());
+  // Versions before the cookie was scoped to /auth set it on path "/".
+  res.clearCookie(REFRESH_COOKIE, { ...refreshCookieOptions(), path: '/' });
 }
 
 export async function loginHandler(req, res) {
@@ -60,32 +77,30 @@ export async function loginHandler(req, res) {
 
   const { accessToken, refreshToken } = createTokenPair(user.id, user.token_version);
 
-  res.cookie('refreshToken', refreshToken, {
-    ...refreshCookieOptions(),
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-  });
+  setRefreshCookie(res, refreshToken);
 
   createLog(email, 1, 'Login successful');
   res.json({ accessToken });
 }
 
 export function logoutHandler(req, res) {
-  const token = req.cookies?.refreshToken;
-  const payload = token ? verify(token) : null;
+  const payload = verify(req.cookies?.[REFRESH_COOKIE]);
 
-  if (payload?.type === 'refresh') {
+  // Only the current refresh token can end the session: a stale one (e.g.
+  // a stolen, already-rotated token) must not be a way to force-logout
+  // the user everywhere.
+  if (payload?.type === 'refresh' && payload.ver === getTokenVersion(payload.sub)) {
     bumpTokenVersion(payload.sub);
     const user = getById(payload.sub);
     createLog(user?.email ?? payload.sub, 1, 'User logged out');
   }
 
-  res.clearCookie('refreshToken', refreshCookieOptions());
-  res.json({ message: 'Logged out successfully.' });
+  clearRefreshCookie(res);
+  return res.json({ message: 'Logged out successfully.' });
 }
 
 export function refreshHandler(req, res) {
-  const token = req.cookies?.refreshToken;
-  const payload = verify(token);
+  const payload = verify(req.cookies?.[REFRESH_COOKIE]);
 
   if (!payload || payload.type !== 'refresh') {
     return res.status(401).json({ error: 'Invalid or expired refresh token' });
@@ -93,25 +108,36 @@ export function refreshHandler(req, res) {
 
   const currentVersion = getTokenVersion(payload.sub);
 
-  if (currentVersion === null || payload.ver !== currentVersion) {
+  if (currentVersion === null) {
+    return res.status(401).json({ error: 'Refresh token has been revoked' });
+  }
+
+  if (payload.ver !== currentVersion) {
+    // A genuine, unexpired token from an older version is being replayed.
+    // Each refresh token is single-use, so either it was stolen or the
+    // client raced two refreshes. Assume theft: revoke every token the
+    // user holds, so whoever got the newer one loses it too.
+    if (typeof payload.ver === 'number' && payload.ver < currentVersion) {
+      bumpTokenVersion(payload.sub);
+      const user = getById(payload.sub);
+      createLog(user?.email ?? payload.sub, 0, 'Refresh token reuse detected; all sessions revoked');
+    }
+
     return res.status(401).json({ error: 'Refresh token has been revoked' });
   }
 
   // Rotate on every use: bumping the version immediately retires the
-  // refresh token that was just spent, shrinking the window a stolen
-  // token stays useful in. Since token_version is per-user rather than
-  // per-session, this also retires any other refresh token issued to
-  // this user (e.g. another device) — a deliberate lean tradeoff over
-  // tracking sessions individually.
+  // refresh token that was just spent (and the access token issued with
+  // it), shrinking the window a stolen token stays useful in. Since
+  // token_version is per-user rather than per-session, this also retires
+  // any other token issued to this user (e.g. another device) — a
+  // deliberate lean tradeoff over tracking sessions individually.
   const newVersion = bumpTokenVersion(payload.sub);
   const { accessToken, refreshToken } = createTokenPair(payload.sub, newVersion);
 
-  res.cookie('refreshToken', refreshToken, {
-    ...refreshCookieOptions(),
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-  });
+  setRefreshCookie(res, refreshToken);
 
-  res.json({ accessToken });
+  return res.json({ accessToken });
 }
 
 export function meHandler(req, res) {

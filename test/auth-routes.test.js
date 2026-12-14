@@ -59,6 +59,8 @@ test('an access token cannot be used as a refresh token', async () => {
     });
 
     assert.equal(refreshRes.status, 401);
+    // Must be rejected for its type, not incidentally for a version mismatch.
+    assert.equal((await refreshRes.json()).error, 'Invalid or expired refresh token');
   } finally {
     server.close();
   }
@@ -119,12 +121,13 @@ test('refreshing rotates the refresh token, invalidating the one just used', asy
     });
     assert.equal(reuseRes.status, 401);
 
-    // ...while the newly-issued one should.
+    // ...and since replaying a spent token looks like theft, the whole
+    // family is revoked, including the newly-issued one.
     const secondRefreshRes = await fetch(`${base}/auth/refresh`, {
       method: 'POST',
       headers: { Cookie: `refreshToken=${rotatedRefreshToken}` },
     });
-    assert.equal(secondRefreshRes.status, 200);
+    assert.equal(secondRefreshRes.status, 401);
   } finally {
     server.close();
   }

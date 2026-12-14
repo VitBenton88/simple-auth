@@ -25,6 +25,12 @@ export function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Unauthorized: User no longer exists' });
   }
 
+  // Logout, refresh rotation and email/password changes bump the version,
+  // which retires access tokens issued before them.
+  if (payload.ver !== user.token_version) {
+    return res.status(401).json({ error: 'Unauthorized: Access token has been revoked' });
+  }
+
   req.user = { id: user.id, email: user.email, isAdmin: user.is_admin === 1, created: user.created };
   next();
 }

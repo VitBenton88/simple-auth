@@ -1,10 +1,21 @@
-import { randomBytes, scrypt as scryptCallback } from 'node:crypto';
+import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const scrypt = promisify(scryptCallback);
 
 export function base64url(str) {
   return Buffer.from(str).toString('base64url');
+}
+
+// Constant-time string comparison. The length check leaks only the
+// length, which for signatures and hashes is fixed and public anyway.
+export function safeEqual(a, b) {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+
+  if (bufA.length !== bufB.length) return false;
+
+  return timingSafeEqual(bufA, bufB);
 }
 
 // scrypt is both memory-hard and CPU-hard (unlike PBKDF2), and the async
